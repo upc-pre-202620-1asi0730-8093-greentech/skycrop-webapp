@@ -366,7 +366,8 @@
     "emailNotifications": "Email notification preference",
     "twoFactor": "Two-step verification",
     "verificationCode": "Verification code: {code}",
-    "confirmDetails": "Confirm that the information entered is correct."
+    "confirmDetails": "Confirm that the information entered is correct.",
+    "recoveryUnavailable": "Password recovery is not yet enabled on the server."
   },
   "workspace": {
     "loading": "Loading…",
