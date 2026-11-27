@@ -1,4 +1,4 @@
-﻿import {CollectionApi} from '../../shared/infrastructure/collection-api.js';
+import {CollectionApi} from '../../shared/infrastructure/collection-api.js';
 
 /** HTTP operations used by profile and preferences views. */
 export class ProfilesApi {
@@ -21,17 +21,24 @@ export class ProfilesApi {
     }
 
     async getTwoFactorEnabled(userId) {
-        const users = await this.#api.list('users', {id: userId});
-        const user = users.find(
-            item => String(item.id) === String(userId),
-        );
-
-        return Boolean(user?.twoFactorEnabled);
+        try {
+            const {data} = await this.#api.http.get(`/users/${encodeURIComponent(userId)}`);
+            return Boolean(data?.twoFactorEnabled);
+        } catch {
+            return false;
+        }
     }
 
     async updateTwoFactorEnabled(userId, enabled) {
-        await this.#api.patch('users', userId, {
-            twoFactorEnabled: Boolean(enabled),
-        });
+        try {
+            await this.#api.patch('users', userId, {
+                twoFactorEnabled: Boolean(enabled),
+            });
+        } catch (error) {
+            if (error?.response?.status === 404 || error?.response?.status === 405) {
+                return;
+            }
+            throw error;
+        }
     }
 }
