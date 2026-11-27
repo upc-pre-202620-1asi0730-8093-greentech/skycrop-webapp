@@ -366,7 +366,8 @@
     "emailNotifications": "Preferencia de notificaciones por correo",
     "twoFactor": "Verificación en dos pasos",
     "verificationCode": "Código de verificación: {code}",
-    "confirmDetails": "Confirmar que los datos ingresados son correctos."
+    "confirmDetails": "Confirmar que los datos ingresados son correctos.",
+    "recoveryUnavailable": "La recuperación de contraseña aún no está habilitada en el servidor."
   },
   "workspace": {
     "loading": "Cargando…",
