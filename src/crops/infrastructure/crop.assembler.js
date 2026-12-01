@@ -8,21 +8,21 @@ export class CropAssembler {
 
     static toResourceFromEntity(entity) {
         const resource = {
-            plotId: entity.plotId,
-            name: entity.name,
-            variety: entity.variety,
-            plantingDate: entity.plantingDate,
-            expectedHarvest: entity.expectedHarvest,
-            status: entity.status,
-            plantedAreaHectares: entity.plantedAreaHectares,
-            sowingMethod: entity.sowingMethod,
-            irrigationType: entity.irrigationType,
-            soilType: entity.soilType,
-            notes: entity.notes,
-            imageUrl: entity.imageUrl,
-            growthStage: entity.growthStage,
-            idealHumidityMin: entity.idealHumidityMin,
-            idealHumidityMax: entity.idealHumidityMax
+            plotId: resource.plotId ?? null,
+            name: resource.name ?? '',
+            variety: resource.variety ?? '',
+            plantingDate: resource.plantingDate ?? '',
+            expectedHarvest: resource.expectedHarvest ?? null,
+            status: resource.status ?? 'Active',
+            plantedAreaHectares: resource.plantedAreaHectares ?? 0,
+            sowingMethod: resource.sowingMethod ?? '',
+            irrigationType: resource.irrigationType ?? null,
+            soilType: resource.soilType ?? null,
+            notes: resource.notes ?? '',
+            imageUrl: resource.imageUrl ?? null,
+            growthStage: resource.growthStage ?? '',
+            idealHumidityMin: resource.idealHumidityMin ?? null,
+            idealHumidityMax: resource.idealHumidityMax ?? null
         };
 
         if (entity.id !== null) {
