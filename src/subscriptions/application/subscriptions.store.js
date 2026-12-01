@@ -1,28 +1,31 @@
 import {defineStore} from 'pinia';
 import {ref} from 'vue';
 import {SubscriptionsApi} from '../infrastructure/subscriptions-api.js';
-import {useSessionStore} from '../../iam/application/session.store.js';
 import {
   SubscriptionPlan,
-  renewalDate,
   isActiveSubscription,
 } from '../domain/model/subscription-plan.js';
 
 const subscriptionsApi = new SubscriptionsApi();
 
-/** Coordinates mock subscriptions and payments without collecting card data. */
+function upsertRecord(collection, record) {
+  if (!record || record.id == null) return collection;
+  const exists = collection.some(item => String(item.id) === String(record.id));
+  if (!exists) return [...collection, record];
+  return collection.map(item => String(item.id) === String(record.id) ? record : item);
+}
+
+/** Coordinates subscription plans, active subscriptions and PayPal Sandbox payments. */
 export const useSubscriptionsStore = defineStore('subscriptions', () => {
   const plans = ref([]);
   const subscriptions = ref([]);
   const payments = ref([]);
 
   async function load() {
-    const userId = useSessionStore().user.id;
-
     const [catalogue, records, transactions] = await Promise.all([
       subscriptionsApi.getPlans(),
-      subscriptionsApi.getSubscriptionsByUserId(userId),
-      subscriptionsApi.getPaymentsByUserId(userId),
+      subscriptionsApi.getSubscriptions(),
+      subscriptionsApi.getPayments(),
     ]);
 
     plans.value = catalogue.map(item => new SubscriptionPlan(item));
@@ -30,82 +33,94 @@ export const useSubscriptionsStore = defineStore('subscriptions', () => {
     payments.value = transactions;
   }
 
-  async function purchase(planId, outcome) {
+  async function createPayPalOrder(planId) {
     const plan = plans.value.find(
-        item => String(item.id) === String(planId),
+      item => String(item.id) === String(planId),
     );
 
-    if (!plan || !['APPROVED', 'DECLINED', 'PENDING'].includes(outcome)) {
-      throw new Error('billing.invalidPlan');
+    if (!plan) {
+      throw new Error('billing.planNotFound');
     }
 
     if (subscriptions.value.some(item => isActiveSubscription(item))) {
       throw new Error('billing.alreadyActive');
     }
 
-    const userId = useSessionStore().user.id;
-    const now = new Date().toISOString();
+    try {
+      const order = await subscriptionsApi.createPayPalOrder(plan.id);
+      if (!order?.orderId) {
+        throw new Error('billing.paypalError');
+      }
+      return order.orderId;
+    } catch (error) {
+      const status = error?.response?.status;
+      if (status === 409) throw new Error('billing.alreadyActive');
+      if (status === 404) throw new Error('billing.planNotFound');
+      if (status === 400) throw new Error('billing.invalidPlan');
+      throw error;
+    }
+  }
 
-    // Keep the subscription pending until the payment is recorded.
-    const subscription = await subscriptionsApi.createSubscription({
-      userId,
-      planId: plan.id,
-      planName: plan.name,
-      status: 'PENDING',
-      startedAt: now,
-      expiresAt: renewalDate(now),
-      simulated: true,
-    });
-
-    subscriptions.value.push(subscription);
-
-    const payment = await subscriptionsApi.createPayment({
-      userId,
-      subscriptionId: subscription.id,
-      planId: plan.id,
-      amount: plan.price,
-      currency: plan.currency,
-      status: outcome,
-      createdAt: now,
-      simulated: true,
-    });
-
-    payments.value.push(payment);
-
-    if (outcome !== 'PENDING') {
-      const updated = await subscriptionsApi.updateSubscription(
-          subscription.id,
-          {
-            status: outcome === 'APPROVED' ? 'ACTIVE' : 'CANCELLED',
-          },
-      );
-
-      subscriptions.value = subscriptions.value.map(
-          item => item.id === updated.id ? updated : item,
-      );
+  async function capturePayPalOrder(orderId) {
+    if (!orderId) {
+      throw new Error('billing.paypalError');
     }
 
-    return payment;
+    try {
+      const result = await subscriptionsApi.capturePayPalOrder(orderId);
+      if (result?.subscription) {
+        subscriptions.value = upsertRecord(subscriptions.value, result.subscription);
+      }
+      if (result?.payment) {
+        payments.value = upsertRecord(payments.value, result.payment);
+      }
+      return result?.payment;
+    } catch (error) {
+      const status = error?.response?.status;
+      if (status === 409) throw new Error('billing.alreadyActive');
+      if (status === 404) throw new Error('billing.paymentNotFound');
+      if (status === 400 || status === 422) throw new Error('billing.paypalDeclined');
+      throw error;
+    }
+  }
+
+  async function cancelPayPalOrder(orderId) {
+    if (!orderId) return null;
+    try {
+      const result = await subscriptionsApi.cancelPayPalOrder(orderId);
+      if (result?.subscription) {
+        subscriptions.value = upsertRecord(subscriptions.value, result.subscription);
+      }
+      if (result?.payment) {
+        payments.value = upsertRecord(payments.value, result.payment);
+      }
+      return result;
+    } catch {
+      return null;
+    }
   }
 
   async function cancel(id) {
     const subscription = subscriptions.value.find(
-        item => String(item.id) === String(id),
+      item => String(item.id) === String(id),
     );
 
     if (!isActiveSubscription(subscription)) {
       throw new Error('billing.noActive');
     }
 
-    const updated = await subscriptionsApi.updateSubscription(id, {
-      status: 'CANCELLED',
-      cancelledAt: new Date().toISOString(),
-    });
-
-    subscriptions.value = subscriptions.value.map(
-        item => String(item.id) === String(id) ? updated : item,
-    );
+    const updated = await subscriptionsApi.cancelSubscription(id);
+    subscriptions.value = upsertRecord(subscriptions.value, updated);
   }
 
-  return {plans, subscriptions, payments, load, purchase, cancel};
+  return {
+    plans,
+    subscriptions,
+    payments,
+    load,
+    createPayPalOrder,
+    capturePayPalOrder,
+    cancelPayPalOrder,
+    cancel,
+  };
 });

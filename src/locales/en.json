@@ -366,7 +366,8 @@
     "emailNotifications": "Email notification preference",
     "twoFactor": "Two-step verification",
     "verificationCode": "Verification code: {code}",
-    "confirmDetails": "Confirm that the information entered is correct."
+    "confirmDetails": "Confirm that the information entered is correct.",
+    "recoveryUnavailable": "Password recovery is not yet enabled on the server."
   },
   "workspace": {
     "loading": "Loading…",
@@ -408,11 +409,13 @@
     "APPROVED": "Approved",
     "DECLINED": "Declined",
     "PENDING": "Pending",
+    "CANCELLED": "Cancelled",
     "paymentNotFound": "Payment not found for this account.",
     "details": "Subscription details",
     "monthlyPrice": "Monthly cost",
-    "payment": "Payment record",
-    "pay": "Record payment",
+    "payment": "Pay with PayPal",
+    "provider": "Payment method",
+    "externalOrderId": "PayPal order ID",
     "current": "Current subscription",
     "expires": "Valid until",
     "cancel": "Cancel subscription",
@@ -428,8 +431,15 @@
     "history": "Payment history",
     "noPayments": "No payments recorded.",
     "paymentRecordHint": "This record is available in the payment history.",
-    "paymentStatus": "Payment status",
-    "confirmPayment": "Confirm the subscription payment record."
+    "confirmPayment": "I confirm the subscription plan details and monthly amount.",
+    "confirmRequired": "Confirm the plan details before continuing to PayPal.",
+    "paypalHint": "Complete your subscription payment safely using PayPal Sandbox.",
+    "paypalLoading": "Loading PayPal checkout…",
+    "paypalNotConfigured": "PayPal Sandbox is not configured. Set VITE_PAYPAL_CLIENT_ID to enable checkout.",
+    "paypalLoadError": "Unable to load PayPal checkout. Please try again.",
+    "paypalError": "An error occurred while processing the PayPal payment. Please try again.",
+    "paypalDeclined": "The PayPal payment could not be completed.",
+    "paypalCancelled": "The PayPal payment was cancelled before completion."
   },
   "inbox": {
     "all": "All",

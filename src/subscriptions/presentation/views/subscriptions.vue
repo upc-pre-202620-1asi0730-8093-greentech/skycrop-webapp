@@ -1,10 +1,12 @@
 <script setup>
-import {computed, onMounted, ref} from 'vue';
+import {computed, nextTick, onBeforeUnmount, onMounted, ref, watch} from 'vue';
 import {useI18n} from 'vue-i18n';
 import {useRoute, useRouter} from 'vue-router';
 import {useSubscriptionsStore} from '../../application/subscriptions.store.js';
 import {isActiveSubscription} from '../../domain/model/subscription-plan.js';
+import {isPayPalConfigured, loadPayPalSdk} from '../../infrastructure/paypal-gateway.js';
 import RequestStatus from '../../../shared/presentation/components/request-status.vue';
+
 const store = useSubscriptionsStore();
 const {t, n, d, locale} = useI18n();
 const route = useRoute();
@@ -12,6 +14,12 @@ const router = useRouter();
 const busy = ref(false);
 const error = ref('');
 const success = ref('');
+
+function resolveErrorKey(failure, fallback = 'workspace.requestError') {
+  return /^(account|workspace|billing)\.[a-zA-Z]+$/.test(failure?.message)
+    ? failure.message
+    : fallback;
+}
 
 async function run(action, successKey = '') {
   if (busy.value) return;
@@ -23,27 +31,190 @@ async function run(action, successKey = '') {
     success.value = successKey;
     return result;
   } catch (failure) {
-    error.value = /^(account|workspace|billing)\.[a-zA-Z]+$/.test(failure.message)
-      ? failure.message
-      : 'workspace.requestError';
+    error.value = resolveErrorKey(failure);
   } finally {
     busy.value = false;
   }
 }
 
-const loaded = ref(false), confirmed = ref(false), outcome = ref('APPROVED'), cancelId = ref(null);
+const loaded = ref(false);
+const confirmed = ref(false);
+const cancelId = ref(null);
+const paypalLoading = ref(false);
+const paypalContainerRef = ref(null);
+const paypalConfigured = isPayPalConfigured();
+
+let paypalButtonsInstance = null;
+let paypalActions = null;
+let activeOrderId = null;
+let renderToken = 0;
+
 const selected = computed(() => store.plans.find(plan => String(plan.id) === String(route.params.planId)));
 const active = computed(() => store.subscriptions.find(item => isActiveSubscription(item)));
 const result = computed(() => store.payments.find(item => String(item.id) === String(route.params.paymentId)));
 const checkout = computed(() => route.name === 'subscription-checkout');
 const resultPage = computed(() => route.name === 'payment-result');
-async function load() { await run(async () => { await store.load(); loaded.value = true; }); }
-onMounted(load);
-async function pay() {
-  if (!confirmed.value) return;
-  await run(async () => { const payment = await store.purchase(selected.value.id, outcome.value); await router.push(`/subscriptions/payments/${payment.id}`); });
+
+async function load() {
+  await run(async () => {
+    await store.load();
+    loaded.value = true;
+  });
 }
-async function cancel() { await run(async () => { await store.cancel(cancelId.value); cancelId.value = null; }, 'billing.cancelled'); }
+
+function cleanupPayPal() {
+  renderToken += 1;
+  paypalActions = null;
+  if (paypalButtonsInstance && typeof paypalButtonsInstance.close === 'function') {
+    try {
+      paypalButtonsInstance.close();
+    } catch {
+      /* Ignore teardown failures on unmounted nodes. */
+    }
+  }
+  paypalButtonsInstance = null;
+  if (paypalContainerRef.value) {
+    paypalContainerRef.value.innerHTML = '';
+  }
+}
+
+async function renderPayPalButtons() {
+  if (!checkout.value || !loaded.value || !selected.value || active.value || !paypalConfigured) {
+    cleanupPayPal();
+    return;
+  }
+
+  await nextTick();
+  if (!paypalContainerRef.value) return;
+
+  cleanupPayPal();
+  const token = ++renderToken;
+  paypalLoading.value = true;
+  error.value = '';
+
+  try {
+    const paypal = await loadPayPalSdk({
+      currency: selected.value.currency,
+      locale: locale.value,
+    });
+
+    if (token !== renderToken || !paypalContainerRef.value) return;
+
+    const buttons = paypal.Buttons({
+      style: {
+        layout: 'vertical',
+        color: 'gold',
+        shape: 'rect',
+        label: 'paypal',
+      },
+      onInit(_data, actions) {
+        paypalActions = actions;
+        if (!confirmed.value) {
+          actions.disable();
+        }
+      },
+      onClick(_data, actions) {
+        if (!confirmed.value) {
+          error.value = 'billing.confirmRequired';
+          return actions.reject();
+        }
+        error.value = '';
+        return actions.resolve();
+      },
+      async createOrder() {
+        error.value = '';
+        success.value = '';
+        busy.value = true;
+        try {
+          const orderId = await store.createPayPalOrder(selected.value.id);
+          activeOrderId = orderId;
+          return orderId;
+        } catch (failure) {
+          busy.value = false;
+          error.value = resolveErrorKey(failure);
+          throw failure;
+        }
+      },
+      async onApprove(data) {
+        error.value = '';
+        success.value = '';
+        busy.value = true;
+        try {
+          const payment = await store.capturePayPalOrder(data.orderID);
+          activeOrderId = null;
+          if (payment?.id != null) {
+            await router.push(`/subscriptions/payments/${payment.id}`);
+          }
+        } catch (failure) {
+          error.value = resolveErrorKey(failure, 'billing.paypalDeclined');
+        } finally {
+          busy.value = false;
+        }
+      },
+      async onCancel(data) {
+        const orderId = data?.orderID ?? activeOrderId;
+        activeOrderId = null;
+        await store.cancelPayPalOrder(orderId);
+        error.value = 'billing.paypalCancelled';
+        busy.value = false;
+      },
+      onError() {
+        if (!error.value) {
+          error.value = 'billing.paypalError';
+        }
+        busy.value = false;
+      },
+    });
+
+    if (!buttons.isEligible()) {
+      throw new Error('billing.paypalLoadError');
+    }
+
+    paypalButtonsInstance = buttons;
+    await buttons.render(paypalContainerRef.value);
+  } catch (failure) {
+    if (token === renderToken) {
+      error.value = resolveErrorKey(failure, 'billing.paypalLoadError');
+    }
+  } finally {
+    if (token === renderToken) {
+      paypalLoading.value = false;
+    }
+  }
+}
+
+watch(confirmed, (isConfirmed) => {
+  if (!paypalActions) return;
+  if (isConfirmed) {
+    if (error.value === 'billing.confirmRequired') error.value = '';
+    paypalActions.enable();
+  } else {
+    paypalActions.disable();
+  }
+});
+
+watch(
+  [checkout, loaded, () => selected.value?.id, () => Boolean(active.value), locale],
+  ([isCheckout]) => {
+    if (!isCheckout) {
+      confirmed.value = false;
+      cleanupPayPal();
+      return;
+    }
+    renderPayPalButtons();
+  },
+);
+
+onMounted(load);
+onBeforeUnmount(cleanupPayPal);
+
+async function cancel() {
+  await run(async () => {
+    await store.cancel(cancelId.value);
+    cancelId.value = null;
+  }, 'billing.cancelled');
+}
+
 function paymentTimestamp(payment) {
   const timestamp = Date.parse(payment.createdAt);
   return Number.isFinite(timestamp) ? timestamp : null;
@@ -62,26 +233,26 @@ function paymentDate(payment) {
 
 function paymentPlan(payment) {
   const subscription = store.subscriptions.find(
-      item => payment.subscriptionId != null &&
-          String(item.id) === String(payment.subscriptionId),
+    item => payment.subscriptionId != null &&
+      String(item.id) === String(payment.subscriptionId),
   );
 
   return subscription?.planName || t('billing.unavailable');
 }
 
 const paymentHistory = computed(() =>
-    [...store.payments].sort(
-        (first, second) =>
-            (paymentTimestamp(second) ?? -Infinity) -
-            (paymentTimestamp(first) ?? -Infinity),
-    ),
+  [...store.payments].sort(
+    (first, second) =>
+      (paymentTimestamp(second) ?? -Infinity) -
+      (paymentTimestamp(first) ?? -Infinity),
+  ),
 );
 </script>
 <template>
   <section class="plots-page account-page">
     <h1>{{ t(checkout ? 'billing.acquire' : resultPage ? 'billing.paymentResult' : 'navigation.subscriptions') }}</h1>
     <request-status :busy="busy" :error="error" :success="success" />
-    <pv-button v-if="error" :label="t('workspace.retry')" @click="load" :disabled="busy" />
+    <pv-button v-if="error && !checkout" :label="t('workspace.retry')" @click="load" :disabled="busy" />
     <template v-if="loaded">
       <template v-if="resultPage">
         <article v-if="result" class="account-card profile-card">
@@ -117,6 +288,16 @@ const paymentHistory = computed(() =>
               <dt>{{ t('billing.subscriptionReference') }}</dt>
               <dd>{{ result.subscriptionId ?? t('billing.unavailable') }}</dd>
             </div>
+
+            <div v-if="result.provider">
+              <dt>{{ t('billing.provider') }}</dt>
+              <dd>{{ result.provider }}</dd>
+            </div>
+
+            <div v-if="result.externalOrderId">
+              <dt>{{ t('billing.externalOrderId') }}</dt>
+              <dd>{{ result.externalOrderId }}</dd>
+            </div>
           </dl>
 
           <p>{{ t('billing.paymentRecordHint') }}</p>
@@ -125,26 +306,55 @@ const paymentHistory = computed(() =>
       </template>
       <template v-else-if="checkout">
         <div v-if="selected && !active" class="billing-grid">
-          <article class="account-card"><h2>{{ t('billing.details') }}</h2><h3>{{ selected.name }}</h3><ul><li v-for="feature in selected.features" :key="feature">{{ feature }}</li></ul><p>{{ t('billing.monthlyPrice') }}: {{ n(selected.price, {style: 'currency', currency: selected.currency}) }}</p></article>
-          <form class="account-card" @submit.prevent="pay">
-            <h2>{{ t('billing.payment') }}</h2>
-            <div class="form-field"><label for="payment-outcome">{{ t('billing.paymentStatus') }}</label><pv-select input-id="payment-outcome" v-model="outcome" :options="['APPROVED', 'DECLINED', 'PENDING'].map(value => ({value, label: t(`billing.${value}`)}))" option-label="label" option-value="value" /></div>
-            <label class="check-field"><input v-model="confirmed" type="checkbox" required>{{ t('billing.confirmPayment') }}</label>
-            <pv-button type="submit" :label="t('billing.pay')" :disabled="busy || !confirmed" />
-          </form>
+          <article class="account-card">
+            <h2>{{ t('billing.details') }}</h2>
+            <h3>{{ selected.name }}</h3>
+            <ul>
+              <li v-for="feature in selected.features" :key="feature">{{ feature }}</li>
+            </ul>
+            <p>{{ t('billing.monthlyPrice') }}: {{ n(selected.price, {style: 'currency', currency: selected.currency}) }}</p>
+          </article>
+          <section class="account-card" aria-labelledby="paypal-checkout-heading">
+            <h2 id="paypal-checkout-heading">{{ t('billing.payment') }}</h2>
+            <p class="paypal-checkout-hint">{{ t('billing.paypalHint') }}</p>
+            <label class="check-field">
+              <input v-model="confirmed" type="checkbox" :disabled="busy">
+              <span>{{ t('billing.confirmPayment') }}</span>
+            </label>
+            <p v-if="!paypalConfigured" class="error-message">{{ t('billing.paypalNotConfigured') }}</p>
+            <template v-else>
+              <p v-if="paypalLoading" role="status">{{ t('billing.paypalLoading') }}</p>
+              <div
+                ref="paypalContainerRef"
+                class="paypal-buttons-container"
+                :class="{'paypal-buttons-disabled': !confirmed || busy}"
+              />
+            </template>
+          </section>
         </div>
         <p v-else class="empty-state">{{ t(active ? 'billing.alreadyActive' : 'billing.planNotFound') }}</p>
       </template>
       <template v-else>
-        <article v-if="active" class="account-card profile-card"><h2>{{ t('billing.current') }}</h2><p>{{ active.planName }}</p><p>{{ t('billing.expires') }}: {{ d(new Date(active.expiresAt)) }}</p><pv-button :label="t('billing.cancel')" @click="cancelId = active.id" :disabled="busy" /></article>
+        <article v-if="active" class="account-card profile-card">
+          <h2>{{ t('billing.current') }}</h2>
+          <p>{{ active.planName }}</p>
+          <p>{{ t('billing.expires') }}: {{ d(new Date(active.expiresAt)) }}</p>
+          <pv-button :label="t('billing.cancel')" @click="cancelId = active.id" :disabled="busy" />
+        </article>
         <p v-else>{{ t('billing.noActive') }}</p>
-        <div v-if="cancelId != null" class="empty-state" role="group" :aria-label="t('billing.cancel')"><p>{{ t('billing.cancelConfirm') }}</p><div class="form-actions"><pv-button :label="t('workspace.keep')" @click="cancelId = null" :disabled="busy" /><pv-button :label="t('billing.cancel')" @click="cancel" :disabled="busy" /></div></div>
+        <div v-if="cancelId != null" class="empty-state" role="group" :aria-label="t('billing.cancel')">
+          <p>{{ t('billing.cancelConfirm') }}</p>
+          <div class="form-actions">
+            <pv-button :label="t('workspace.keep')" @click="cancelId = null" :disabled="busy" />
+            <pv-button :label="t('billing.cancel')" @click="cancel" :disabled="busy" />
+          </div>
+        </div>
         <h2>{{ t('billing.plans') }}</h2>
         <div v-if="store.plans.length" class="plot-grid">
           <article
-              v-for="plan in store.plans"
-              :key="plan.id"
-              class="account-card subscription-plan-card"
+            v-for="plan in store.plans"
+            :key="plan.id"
+            class="account-card subscription-plan-card"
           >
             <h3>{{ plan.name }}</h3>
 
@@ -165,9 +375,9 @@ const paymentHistory = computed(() =>
             </ul>
 
             <router-link
-                v-if="!active"
-                class="action-link"
-                :to="`/subscriptions/checkout/${plan.id}`"
+              v-if="!active"
+              class="action-link"
+              :to="`/subscriptions/checkout/${plan.id}`"
             >
               <span>{{ t('billing.choose') }}</span>
               <i class="pi pi-arrow-right" aria-hidden="true"></i>
@@ -176,13 +386,35 @@ const paymentHistory = computed(() =>
         </div>
         <p v-else class="empty-state">{{ t('billing.noPlans') }}</p>
         <h2>{{ t('billing.history') }}</h2>
-        <ul v-if="paymentHistory.length" class="activity-list payment-history"><li v-for="payment in paymentHistory" :key="payment.id"><div class="payment-history-information"><div class="payment-history-heading"><h3>{{ paymentPlan(payment) }}</h3><span class="payment-status">{{ t(`billing.${payment.status}`) }}</span></div><p><strong>{{ t('billing.reference') }}:</strong>{{ payment.id }}</p><p><i class="pi pi-calendar" aria-hidden="true"></i>{{ paymentDate(payment) }}</p></div><div class="payment-history-actions"><strong class="payment-amount">{{ n(payment.amount, {style: 'currency', currency: payment.currency,}) }}</strong><router-link class="action-link" :to="`/subscriptions/payments/${payment.id}`" :aria-label="`${t('billing.viewTransaction')}: ${payment.id}`"><span>{{ t('billing.viewTransaction') }}</span><i class="pi pi-arrow-right" aria-hidden="true"></i></router-link></div></li></ul>
+        <ul v-if="paymentHistory.length" class="activity-list payment-history">
+          <li v-for="payment in paymentHistory" :key="payment.id">
+            <div class="payment-history-information">
+              <div class="payment-history-heading">
+                <h3>{{ paymentPlan(payment) }}</h3>
+                <span class="payment-status">{{ t(`billing.${payment.status}`) }}</span>
+              </div>
+              <p><strong>{{ t('billing.reference') }}:</strong>{{ payment.id }}</p>
+              <p><i class="pi pi-calendar" aria-hidden="true"></i>{{ paymentDate(payment) }}</p>
+            </div>
+            <div class="payment-history-actions">
+              <strong class="payment-amount">{{ n(payment.amount, {style: 'currency', currency: payment.currency}) }}</strong>
+              <router-link
+                class="action-link"
+                :to="`/subscriptions/payments/${payment.id}`"
+                :aria-label="`${t('billing.viewTransaction')}: ${payment.id}`"
+              >
+                <span>{{ t('billing.viewTransaction') }}</span>
+                <i class="pi pi-arrow-right" aria-hidden="true"></i>
+              </router-link>
+            </div>
+          </li>
+        </ul>
         <p v-else>{{ t('billing.noPayments') }}</p>
       </template>
       <router-link
-          v-if="checkout || resultPage"
-          class="action-link"
-          to="/subscriptions"
+        v-if="checkout || resultPage"
+        class="action-link"
+        to="/subscriptions"
       >
         <i class="pi pi-arrow-left" aria-hidden="true"></i>
         <span>{{ t('navigation.subscriptions') }}</span>

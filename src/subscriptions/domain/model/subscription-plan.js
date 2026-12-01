@@ -6,7 +6,7 @@ export class SubscriptionPlan {
     this.id = resource.id;
     this.name = resource.name;
     this.price = Number(amount);
-    this.currency = resource.currency ?? 'PEN';
+    this.currency = resource.currency ?? 'USD';
     if (!/^[A-Z]{3}$/.test(this.currency)) throw new TypeError('billing.invalidPlan');
     try { new Intl.NumberFormat('en', {style: 'currency', currency: this.currency}); }
     catch { throw new TypeError('billing.invalidPlan'); }
