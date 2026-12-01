@@ -1,38 +1,49 @@
-﻿import {CollectionApi} from '../../shared/infrastructure/collection-api.js';
+import {BaseApi} from '../../shared/infrastructure/base-api.js';
 
-/** HTTP operations for subscription plans, subscriptions and payments. */
-export class SubscriptionsApi {
-    #api = new CollectionApi();
+const plansPath = import.meta.env.VITE_SKYCROP_SUBSCRIPTION_PLANS_ENDPOINT_PATH || '/subscription-plans';
+const subscriptionsPath = import.meta.env.VITE_SKYCROP_SUBSCRIPTIONS_ENDPOINT_PATH || '/subscriptions';
+const paymentsPath = import.meta.env.VITE_SKYCROP_PAYMENTS_ENDPOINT_PATH || '/payments';
 
-    async getPlans() {
-        return this.#api.list('subscriptionPlans');
-    }
+/** HTTP operations for subscription plans, subscriptions and PayPal payments. */
+export class SubscriptionsApi extends BaseApi {
+  async getPlans() {
+    const {data} = await this.http.get(plansPath);
+    return Array.isArray(data) ? data : [];
+  }
 
-    async getSubscriptionsByUserId(userId) {
-        const resources = await this.#api.list('subscriptions', {userId});
+  async getSubscriptions() {
+    const {data} = await this.http.get(subscriptionsPath);
+    return Array.isArray(data) ? data : [];
+  }
 
-        return resources.filter(
-            subscription => String(subscription.userId) === String(userId),
-        );
-    }
+  async getPayments() {
+    const {data} = await this.http.get(paymentsPath);
+    return Array.isArray(data) ? data : [];
+  }
 
-    async getPaymentsByUserId(userId) {
-        const resources = await this.#api.list('payments', {userId});
+  async createPayPalOrder(planId) {
+    const {data} = await this.http.post(`${paymentsPath}/paypal/orders`, {planId});
+    return data;
+  }
 
-        return resources.filter(
-            payment => String(payment.userId) === String(userId),
-        );
-    }
+  async capturePayPalOrder(orderId) {
+    const {data} = await this.http.post(
+      `${paymentsPath}/paypal/orders/${encodeURIComponent(orderId)}/capture`,
+    );
+    return data;
+  }
 
-    async createSubscription(resource) {
-        return this.#api.create('subscriptions', resource);
-    }
+  async cancelPayPalOrder(orderId) {
+    const {data} = await this.http.post(
+      `${paymentsPath}/paypal/orders/${encodeURIComponent(orderId)}/cancel`,
+    );
+    return data;
+  }
 
-    async createPayment(resource) {
-        return this.#api.create('payments', resource);
-    }
-
-    async updateSubscription(subscriptionId, changes) {
-        return this.#api.patch('subscriptions', subscriptionId, changes);
-    }
+  async cancelSubscription(subscriptionId) {
+    const {data} = await this.http.post(
+      `${subscriptionsPath}/${encodeURIComponent(subscriptionId)}/cancel`,
+    );
+    return data;
+  }
 }
