@@ -2,6 +2,11 @@ import {defineStore} from 'pinia';
 import {ref, shallowRef} from 'vue';
 import {DiagnosesApi} from '../infrastructure/diagnoses-api.js';
 import {DiagnosisAssembler} from '../infrastructure/diagnosis.assembler.js';
+import {
+  findLocalDiagnosisById,
+  readLocalDiagnoses,
+  saveLocalDiagnosis,
+} from '../infrastructure/local-diagnoses-storage.js';
 import {diagnosisScenarios} from '../domain/model/diagnosis-scenarios.js';
 import {PlotsApi} from "../../plots/infrastructure/plots-api.js";
 import {DronesApi} from "../../drones/infrastructure/drones-api.js";
@@ -23,7 +28,6 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
     notFound = ref(false);
   let requestId = 0;
 
-
   async function fetchDiagnoses(id) {
     const request = ++requestId;
     loading.value = true;
@@ -33,14 +37,30 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
     selectedDiagnosis.value = null;
 
     try {
-      const response = id === undefined ? await diagnosesApi.getDiagnoses() : await diagnosesApi.getDiagnosticById(id);
+      if (id === undefined) {
+        const response = await diagnosesApi.getDiagnoses();
+        if (request !== requestId) return;
 
-      if (request !== requestId) return;
-      if (id === undefined)
-        diagnoses.value = DiagnosisAssembler.toEntitiesFromResponse(response).sort(
+        const remoteEntities = DiagnosisAssembler.toEntitiesFromResponse(response);
+        const remoteIds = new Set(remoteEntities.map((item) => String(item.id)));
+        const localEntities = readLocalDiagnoses()
+          .filter((item) => !remoteIds.has(String(item.id)))
+          .map((item) => DiagnosisAssembler.toEntityFromResource(item));
+
+        diagnoses.value = [...remoteEntities, ...localEntities].sort(
           (a, b) => Date.parse(b.generatedAt) - Date.parse(a.generatedAt),
         );
-      else selectedDiagnosis.value = DiagnosisAssembler.toEntityFromResource(response.data);
+      } else {
+        const localMatch = findLocalDiagnosisById(id);
+        if (localMatch) {
+          if (request !== requestId) return;
+          selectedDiagnosis.value = DiagnosisAssembler.toEntityFromResource(localMatch);
+        } else {
+          const response = await diagnosesApi.getDiagnosticById(id);
+          if (request !== requestId) return;
+          selectedDiagnosis.value = DiagnosisAssembler.toEntityFromResource(response.data);
+        }
+      }
 
       plots.value = [];
       flights.value = [];
@@ -61,7 +81,6 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
     }
   }
 
-
   async function registerDiagnosis(attributes) {
     if (saving.value) return null;
     saving.value = true;
@@ -73,12 +92,22 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
       const plot = currentPlots.find((item) => String(item.id) === String(attributes.plotId));
 
       if (!plot || !scenario) throw new Error('Invalid diagnosis selection');
+
+      let flightImageIds = [];
       if (attributes.flightId != null) {
-        const flight = (await dronesApi.getFlights()).data.find(
+        const [flightsResponse, imagesResponse] = await Promise.all([
+          dronesApi.getFlights(),
+          dronesApi.getImages().catch(() => ({data: []})),
+        ]);
+        const flight = flightsResponse.data.find(
           (item) => String(item.id) === String(attributes.flightId),
         );
         if (!flight || String(flight.plotId) !== String(plot.id) || flight.status !== 'COMPLETED')
           throw new Error('Invalid flight');
+
+        flightImageIds = (imagesResponse.data || [])
+          .filter((item) => String(item.flightId) === String(flight.id))
+          .map((item) => item.id);
       }
 
       const coordinates =
@@ -90,7 +119,9 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
       const anomalies = scenario.type
         ? [
             {
-              id: crypto.randomUUID(),
+              id: typeof crypto !== 'undefined' && crypto.randomUUID
+                ? crypto.randomUUID()
+                : `anomaly-${Date.now()}`,
               type: scenario.type,
               severity: scenario.severity,
               description: attributes.description,
@@ -102,6 +133,7 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
         : [];
 
       const resource = {
+        id: `SIM-${Date.now()}`,
         generatedAt: new Date().toISOString(),
         plotId: plot.id,
         flightId: attributes.flightId ?? null,
@@ -114,12 +146,24 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
       };
 
       const entity = DiagnosisAssembler.toEntityFromResource(resource);
-      const response = await diagnosesApi.createDiagnostic(DiagnosisAssembler.toResourceFromEntity(entity));
 
-      const saved = DiagnosisAssembler.toEntityFromResource(response.data);
-      diagnoses.value = [saved, ...diagnoses.value];
+      if (attributes.flightId != null && flightImageIds.length > 0) {
+        try {
+          const response = await diagnosesApi.createDiagnostic(
+            DiagnosisAssembler.toCreateRequestFromEntity(entity, flightImageIds),
+          );
+          const saved = DiagnosisAssembler.toEntityFromResource(response.data);
+          diagnoses.value = [saved, ...diagnoses.value];
+          return saved;
+        } catch {
+          // Fall back to local simulated persistence when backend rejects the diagnosis payload.
+        }
+      }
+
+      const persistedResource = saveLocalDiagnosis(DiagnosisAssembler.toResourceFromEntity(entity));
+      const saved = DiagnosisAssembler.toEntityFromResource(persistedResource);
+      diagnoses.value = [saved, ...diagnoses.value.filter((item) => String(item.id) !== String(saved.id))];
       return saved;
-
     } catch {
       error.value = 'diagnoses.saveError';
       return null;
@@ -127,7 +171,6 @@ export const useDiagnosesStore = defineStore('diagnoses', () => {
       saving.value = false;
     }
   }
-
 
   return {
     diagnoses,
