@@ -27,9 +27,16 @@ export class PlotsApi extends BaseApi {
 
 
   //TODO: Implement notifications bounded context, then delete this method
-  getNotifications() {
-    return axios.create({baseURL: platformUrl}).get('/notifications');
-
+  async getNotifications() {
+    try {
+      return await axios.create({baseURL: platformUrl}).get('/notifications');
+    } catch (error) {
+      const status = error?.response?.status;
+      if (status === 404 || status === 405) {
+        return {data: []};
+      }
+      throw error;
+    }
   }
 
 

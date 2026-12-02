@@ -27,13 +27,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
     if (!exists) return;
 
+    const userId = useSessionStore().user?.id ?? 'guest';
     const readAt = new Date().toISOString();
-    const updated = await notificationsApi.markNotificationAsRead(id, readAt);
+    const updated = await notificationsApi.markNotificationAsRead(id, readAt, userId);
 
     notifications.value = notifications.value.map(
         notification =>
             String(notification.id) === String(id)
-                ? updated
+                ? {...notification, ...updated, read: true, readAt}
                 : notification,
     );
   }
