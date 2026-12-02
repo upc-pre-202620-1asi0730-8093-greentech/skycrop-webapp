@@ -1,4 +1,18 @@
 
+const normalizeStatus = value => {
+    if (typeof value !== 'string') return value;
+
+    const normalized = value
+        .trim()
+        .replace(/([a-z])([A-Z])/g, '$1_$2')
+        .replace(/[\s-]+/g, '_')
+        .toUpperCase();
+
+    if (normalized === 'INPROGRESS') return 'IN_PROGRESS';
+
+    return normalized;
+};
+
 export class Crop {
     #id;
     #plotId;
@@ -35,6 +49,9 @@ export class Crop {
                     idealHumidityMin = null,
                     idealHumidityMax = null
                 }) {
+        const normalizedStatus = normalizeStatus(status);
+        const normalizedGrowthStage = growthStage ?? '';
+
         if (plotId === null || plotId === undefined || plotId === '') {
             throw new Error('A plot is required.');
         }
@@ -47,7 +64,7 @@ export class Crop {
         if (!plantingDate) {
             throw new Error('A planting date is required.');
         }
-        if (!['ACTIVE', 'IN_PROGRESS', 'COMPLETED'].includes(status)) {
+        if (!['ACTIVE', 'IN_PROGRESS', 'COMPLETED'].includes(normalizedStatus)) {
             throw new Error('The crop status is invalid.');
         }
         if (plantedAreaHectares !== null &&
@@ -57,7 +74,7 @@ export class Crop {
             throw new Error('The planted area must be greater than zero.');
         }
 
-        if (typeof growthStage !== 'string') {
+        if (typeof normalizedGrowthStage !== 'string') {
             throw new Error('The growth stage must be text.');
         }
 
@@ -83,14 +100,14 @@ export class Crop {
         this.#variety = variety.trim();
         this.#plantingDate = plantingDate;
         this.#expectedHarvest = expectedHarvest;
-        this.#status = status;
+        this.#status = normalizedStatus;
         this.#plantedAreaHectares = plantedAreaHectares;
-        this.#sowingMethod = sowingMethod;
-        this.#irrigationType = irrigationType;
-        this.#soilType = soilType;
-        this.#notes = notes;
-        this.#imageUrl = imageUrl;
-        this.#growthStage = growthStage.trim();
+        this.#sowingMethod = sowingMethod ?? '';
+        this.#irrigationType = irrigationType ?? '';
+        this.#soilType = soilType ?? '';
+        this.#notes = notes ?? '';
+        this.#imageUrl = imageUrl ?? '';
+        this.#growthStage = normalizedGrowthStage.trim();
         this.#idealHumidityMin = idealHumidityMin;
         this.#idealHumidityMax = idealHumidityMax;
     }

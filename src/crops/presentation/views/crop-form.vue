@@ -20,7 +20,7 @@ const {
   selectedCrop,
   loading: cropLoading,
   saving,
-  error,
+  saveError,
   notFound
 } = storeToRefs(cropsStore);
 
@@ -117,6 +117,7 @@ const resetForm = () => {
   idealHumidityMin.value = null;
   idealHumidityMax.value = null;
   validationMessage.value = '';
+  cropsStore.clearSaveError();
 };
 
 const fillForm = crop => {
@@ -205,6 +206,9 @@ const saveCrop = async () => {
     return;
   }
 
+  const plotArea = Number(plot.value.areaHectares);
+  const resolvedArea = area ?? (Number.isFinite(plotArea) && plotArea > 0 ? plotArea : 1);
+
   const attributes = {
     plotId: plot.value.id,
     name: name.value.trim(),
@@ -212,7 +216,7 @@ const saveCrop = async () => {
     plantingDate: formatDate(plantingDate.value),
     expectedHarvest: formatDate(expectedHarvest.value),
     status: isEditing.value ? existingCrop.value.status : 'ACTIVE',
-    plantedAreaHectares: area,
+    plantedAreaHectares: resolvedArea,
     sowingMethod: sowingMethod.value,
     irrigationType: irrigationType.value,
     soilType: soilType.value,
@@ -305,7 +309,7 @@ watch(
         {{ t(validationMessage) }}
       </p>
 
-      <p v-if="error" class="error-message" role="alert">
+      <p v-if="saveError" class="error-message" role="alert">
         {{ t(isEditing ? 'crops.updateError' : 'crops.registerError') }}
       </p>
 

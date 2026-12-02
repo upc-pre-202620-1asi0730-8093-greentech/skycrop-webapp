@@ -14,7 +14,12 @@ export const useCropsStore = defineStore('crops', () => {
     const loading = ref(false);
     const saving = ref(false);
     const error = ref('');
+    const saveError = ref('');
     const notFound = ref(false);
+
+    function clearSaveError() {
+        saveError.value = '';
+    }
 
     async function fetchCrops() {
         loading.value = true;
@@ -57,7 +62,7 @@ export const useCropsStore = defineStore('crops', () => {
         if (saving.value) return null;
 
         saving.value = true;
-        error.value = '';
+        saveError.value = '';
 
         try {
             const crop = new Crop(attributes);
@@ -73,7 +78,7 @@ export const useCropsStore = defineStore('crops', () => {
 
             return savedCrop;
         } catch {
-            error.value = 'Unable to register crop.';
+            saveError.value = 'Unable to register crop.';
             return null;
         } finally {
             saving.value = false;
@@ -84,7 +89,7 @@ export const useCropsStore = defineStore('crops', () => {
         if (saving.value) return null;
 
         saving.value = true;
-        error.value = '';
+        saveError.value = '';
 
         try {
             const crop = new Crop({
@@ -111,7 +116,7 @@ export const useCropsStore = defineStore('crops', () => {
 
             return updatedCrop;
         } catch {
-            error.value = 'Unable to update crop.';
+            saveError.value = 'Unable to update crop.';
             return null;
         } finally {
             saving.value = false;
@@ -124,7 +129,9 @@ export const useCropsStore = defineStore('crops', () => {
         loading,
         saving,
         error,
+        saveError,
         notFound,
+        clearSaveError,
         fetchCrops,
         fetchCrop,
         registerCrop,
