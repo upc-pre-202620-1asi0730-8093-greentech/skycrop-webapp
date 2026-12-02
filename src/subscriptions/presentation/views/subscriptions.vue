@@ -47,6 +47,7 @@ const paypalConfigured = isPayPalConfigured();
 let paypalButtonsInstance = null;
 let paypalActions = null;
 let activeOrderId = null;
+let usedClientSideOrder = false;
 let renderToken = 0;
 
 const selected = computed(() => store.plans.find(plan => String(plan.id) === String(route.params.planId)));
@@ -65,6 +66,7 @@ async function load() {
 function cleanupPayPal() {
   renderToken += 1;
   paypalActions = null;
+  usedClientSideOrder = false;
   if (paypalButtonsInstance && typeof paypalButtonsInstance.close === 'function') {
     try {
       paypalButtonsInstance.close();
@@ -121,27 +123,62 @@ async function renderPayPalButtons() {
         error.value = '';
         return actions.resolve();
       },
-      async createOrder() {
+      async createOrder(_data, actions) {
         error.value = '';
         success.value = '';
         busy.value = true;
+        usedClientSideOrder = false;
         try {
           const orderId = await store.createPayPalOrder(selected.value.id);
           activeOrderId = orderId;
           return orderId;
         } catch (failure) {
-          busy.value = false;
-          error.value = resolveErrorKey(failure);
-          throw failure;
+          const businessErrors = ['billing.alreadyActive', 'billing.planNotFound', 'billing.invalidPlan'];
+          if (businessErrors.includes(failure?.message)) {
+            busy.value = false;
+            error.value = resolveErrorKey(failure);
+            throw failure;
+          }
+
+          try {
+            usedClientSideOrder = true;
+            const orderId = await actions.order.create({
+              intent: 'CAPTURE',
+              purchase_units: [
+                {
+                  reference_id: String(selected.value.id),
+                  description: `SkyCrop - ${selected.value.name}`,
+                  amount: {
+                    currency_code: selected.value.currency,
+                    value: Number(selected.value.price).toFixed(2),
+                  },
+                },
+              ],
+            });
+            activeOrderId = orderId;
+            return orderId;
+          } catch (clientFailure) {
+            usedClientSideOrder = false;
+            busy.value = false;
+            error.value = resolveErrorKey(clientFailure, 'billing.paypalError');
+            throw clientFailure;
+          }
         }
       },
-      async onApprove(data) {
+      async onApprove(data, actions) {
         error.value = '';
         success.value = '';
         busy.value = true;
         try {
-          const payment = await store.capturePayPalOrder(data.orderID);
+          let payment;
+          if (usedClientSideOrder) {
+            const details = await actions.order.capture();
+            payment = store.recordClientPayPalPayment(selected.value, data.orderID, details);
+          } else {
+            payment = await store.capturePayPalOrder(data.orderID);
+          }
           activeOrderId = null;
+          usedClientSideOrder = false;
           if (payment?.id != null) {
             await router.push(`/subscriptions/payments/${payment.id}`);
           }
@@ -153,12 +190,17 @@ async function renderPayPalButtons() {
       },
       async onCancel(data) {
         const orderId = data?.orderID ?? activeOrderId;
+        const wasClientSide = usedClientSideOrder;
         activeOrderId = null;
-        await store.cancelPayPalOrder(orderId);
+        usedClientSideOrder = false;
+        if (!wasClientSide) {
+          await store.cancelPayPalOrder(orderId);
+        }
         error.value = 'billing.paypalCancelled';
         busy.value = false;
       },
       onError() {
+        usedClientSideOrder = false;
         if (!error.value) {
           error.value = 'billing.paypalError';
         }
